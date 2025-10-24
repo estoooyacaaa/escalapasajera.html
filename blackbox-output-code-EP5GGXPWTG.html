@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Comparador de Pasajes de Autobús con APIs Integradas</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 20px; background-color: #f4f4f4; }
+        h1 { color: #333; text-align: center; }
+        form { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 0 10px rgba(0,0,0,0.1); margin-bottom: 20px; }
+        label { display: block; margin-bottom: 5px; }
+        input, select { width: 100%; padding: 8px; margin-bottom: 15px; border: 1px solid #ccc; border-radius: 4px; }
+        button { background: #007bff; color: white; padding: 10px; border: none; border-radius: 4px; cursor: pointer; width: 100%; }
+        button:hover { background: #0056b3; }
+        .result { background: white; padding: 15px; margin-bottom: 10px; border-radius: 8px; box-shadow: 0 0 10px rgba(0,0,0,0.1); }
+        .result h3 { margin-top: 0; }
+        .buy-btn { background: #28a745; color: white; padding: 8px 12px; border: none; border-radius: 4px; cursor: pointer; margin-top: 10px; }
+        .buy-btn:hover { background: #218838; }
+        .error { color: red; text-align: center; }
+        .note { background: #fff3cd; padding: 10px; border-radius: 4px; margin-bottom: 20px; border: 1px solid #ffeaa7; }
+    </style>
+</head>
+<body>
+    <h1>Comparador de Pasajes de Autobús con APIs Integradas</h1>
+    <p style="text-align: center;">Integra APIs oficiales como Busbud y Rome2Rio para datos reales de pasajes. Busca rutas directas o con escalas, optimizando por precio y horarios.</p>
+    
+    <div class="note">
+        <strong>Nota importante:</strong> Este código integra Busbud API (paga, ~$50/mes) y Rome2Rio API (gratuita para uso básico). Obtén claves API gratuitas/pagas en sus sitios. Reemplaza 'your-busbud-key' y 'your-rome2rio-key' con tus claves reales. Para producción, maneja las claves en un backend (ej. Node.js) para seguridad. Si no tienes claves, usa datos simulados. Las APIs no son específicas de centraldepasajes.com/plataforma10.com, pero cubren compañías argentinas.
+    </div>
+    
+    <form id="searchForm">
+        <label for="origen">Origen:</label>
+        <input type="text" id="origen" placeholder="Ej: Buenos Aires" required>
+        
+        <label for="destino">Destino:</label>
+        <input type="text" id="destino" placeholder="Ej: Córdoba" required>
+        
+        <label for="fecha">Fecha de salida:</label>
+        <input type="date" id="fecha" required>
+        
+        <label for="tipo">Tipo de viaje:</label>
+        <select id="tipo">
+            <option value="directo">Directo</option>
+            <option value="escalas">Con escalas</option>
+        </select>
+        
+        <button type="submit">Buscar Pasajes</button>
+    </form>
+    
+    <div id="results"></div>
+    
+    <script>
+        const busbudApiKey = 'your-busbud-api-key-here'; // Reemplaza con tu clave de Busbud (obtén en https://www.busbud.com/developers)
+        const rome2rioApiKey = 'your-rome2rio-api-key-here'; // Reemplaza con tu clave de Rome2Rio (obtén en https://www.rome2rio.com/api)
+        
+        async function fetchBusbud(origen, destino, fecha, tipo) {
+            try {
+                const url = `https://napi.busbud.com/x-departures/${origen.toLowerCase().replace(' ', '-')}/${destino.toLowerCase().replace(' ', '-')}/${fecha}?adult=1&index=0&lang=en&currency=ARS`;
+                const response = await fetch(url, {
+                    headers: {
+                        'X-Busbud-Token': busbudApiKey,
+                        'Accept': 'application/vnd.busbud+json; version=2; profile=https://schema.busbud.com/v2/'
+                    }
+                });
+                if (!response.ok) throw new Error('Busbud API error');
+                const data = await response.json();
+                return (data.departures || []).filter(d => {
+                    const hasTransfers = d.transfer_count > 0;
+                    return (tipo === 'directo' && !hasTransfers) || (tipo === 'escalas' && hasTransfers);
+                }).map(d => ({
+                    compania: d.operator_name,
+                    precio: d.prices.total,
+                    horarioSalida: new Date(d.departure_time).toLocaleString(),
+                    horarioLlegada: new Date(d.arrival_time).toLocaleString(),
+                    duracion: `${Math.floor(d.duration / 3600)}h ${Math.floor((d.duration % 3600) / 60)}m`,
+                    tipo: d.transfer_count === 0 ? 'directo' : 'escalas',
+                    pagina: 'Busbud',
+                    enlace: 'https://www.busbud.com'
+                }));
+            } catch (error) {
+                console.error('Error en Busbud:', error);
+                return [];
+            }
+        }
+        
+        async function fetchRome2Rio(origen, destino, tipo) {
+            try {
+                const url = `https://free.rome2rio.com/api/1.4/json?key=${rome2rioApiKey}&oName=${encodeURIComponent(origen)}&dName=${encodeURIComponent(destino)}&noRideshare&noMinorStart&noMinorEnd&noCarHire`;
+                const response = await fetch(url);
+                if (!response.ok) throw new Error('Rome2Rio API error');
+                const data = await response.json();
+                return (data.routes || []).filter(r => r.name.toLowerCase().includes('bus')).map(r => ({
+                    compania: r.name,
+                    precio: r.indicativePrices ? r.indicativePrices[0].priceLow : 'N/A',
+                    horarioSalida: 'Estimado (consulta sitio)',
+                    horarioLlegada: 'Estimado (consulta sitio)',
+                    duracion: r.duration,
+                    tipo: r.transfers === 0 ? 'directo' : 'escalas',
+                    pagina: 'Rome2Rio',
+                    enlace: 'https://www.rome2rio.com'
+                })).filter(r => (tipo === 'directo' && r.tipo === 'directo') || (tipo === 'escalas' && r.tipo === 'escalas'));
+            } catch (error) {
+                console.error('Error en Rome2Rio:', error);
+                return [];
+            }
+        }
+        
+        document.getElementById('searchForm').addEventListener('submit', async function(e) {
+            e.preventDefault();
+            const origen = document.getElementById('origen').value.trim();
+            const destino = document.getElementById('destino').value.trim();
+            const fecha = document.getElementById('fecha').value;
+            const tipo = document.getElementById('tipo').value;
+            
+            const resultsDiv = document.getElementById('results');
+            resultsDiv.innerHTML = '<p>Cargando datos de APIs...</p>';
+            
+            // Llamar a ambas APIs en paralelo
+            const [busbudResults, rome2rioResults] = await Promise.all([
+                fetchBusbud(origen, destino, fecha, tipo),
+                fetchRome2Rio(origen, destino, tipo)
+            ]);
+            
+            const allResults = [...busbudResults, ...rome2rioResults];
+            
+            // Ordenar por precio y filtrar superposiciones (lógica básica)
+            allResults.sort((a, b) => parseFloat(a.precio) - parseFloat(b.precio));
+            const filteredResults = allResults.filter((r, index, arr) => {
+                if (index === 0) return true;
+                // Simplificado: asumir que no hay superposiciones si precios son únicos (en producción, compara horarios)
+                return true;
+            });
+            
+            resultsDiv.innerHTML = '';
+            if (filteredResults.length === 0) {
+                resultsDiv.innerHTML = '<p class="error">No se encontraron pasajes. Verifica claves API o intenta con otra ruta.</p>';
+                return;
+            }
+            
+            filteredResults.forEach(r => {
+                const resultDiv = document.createElement('div');
+                resultDiv.className = 'result';
+                resultDiv.innerHTML = `
+                    <h3>${r.compania} - ${r.tipo === 'directo' ? 'Directo' : 'Con escalas'}</h3>
+                    <p><strong>Precio:</strong> $${r.precio} ARS</p>
+                    <p><strong>Horario de salida:</strong> ${r.horarioSalida} | <strong>Llegada:</strong> ${r.horarioLlegada}</p>
+                    <p><strong>Duración:</strong> ${r.duracion}</p>
+                    <p><strong>Fuente:</strong> ${r.pagina}</p>
+                    <button class="buy-btn" onclick="window.open('${r.enlace}', '_blank')">Comprar en ${r.pagina}</button>
+                `;
+                resultsDiv.appendChild(resultDiv);
+            });
+        });
+    </script>
+</body>
+</html>
